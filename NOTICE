@@ -1,0 +1,28 @@
+# Third-party notices
+
+AuBridge's own code (`bin/`, `service.sh`, `action.sh`, `customize.sh`,
+`chroot/setup.sh`, `tools/`) is MIT licensed, see LICENSE.
+
+Release zips additionally contain **unmodified Termux package binaries** under
+`usr/`, so that Termux need not be installed. They are fetched from
+<https://packages.termux.dev/apt/termux-main> at build time. The exact package
+names and versions are listed in `usr/BUNDLE-MANIFEST.txt` inside the zip.
+
+Those binaries are built by the Termux project from upstream sources:
+
+- Termux packages: <https://github.com/termux/termux-packages>
+- PulseAudio: <https://gitlab.freedesktop.org/pulseaudio/pulseaudio>
+- Packages in the bundle (exact versions in `usr/BUNDLE-MANIFEST.txt`):
+  pulseaudio, libltdl, libsndfile, libsoxr, libwebrtc-audio-processing,
+  speexdsp, abseil-cpp, libc++, libvorbis, libogg, libopus, libflac,
+  libmp3lame, libmpg123, libexpat, dbus, libx11, libxcb, libxau, libxdmcp,
+  libiconv, libandroid-support, libandroid-execinfo, libandroid-glob,
+  libandroid-stub, xorgproto, xorg-util-macros.
+
+Source for each exact version is available from the Termux packages repository
+and its build scripts. If you prefer not to redistribute the binaries, build
+with `AUBRIDGE_NO_BUNDLE=1` and install PulseAudio through Termux instead; the
+module falls back to `/data/data/com.termux/files/usr` automatically.
+
+Nothing here changes the licenses of Android, Termux, PulseAudio or your
+chroot distribution.

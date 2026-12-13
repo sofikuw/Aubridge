@@ -4,12 +4,8 @@ MODDIR=${0%/*}
 LOG=/data/local/tmp/aubridge-boot.log
 PREFIX=${AUBRIDGE_PREFIX:-/data/data/com.termux/files/usr}
 
-if [ ! -x "$PREFIX/bin/pulseaudio" ]; then
-    if [ -d "$PREFIX" ]; then
-        echo "$(date '+%F %T'): Termux installed but pulseaudio missing, run: pkg install pulseaudio" >> "$LOG"
-    else
-        echo "$(date '+%F %T'): Termux not installed (no $PREFIX), skipping" >> "$LOG"
-    fi
+if [ ! -x "$MODDIR/usr/bin/pulseaudio" ] && [ ! -x "$PREFIX/bin/pulseaudio" ]; then
+    echo "$(date '+%F %T'): no pulseaudio: neither $MODDIR/usr nor $PREFIX (reinstall the module zip)" >> "$LOG"
     exit 0
 fi
 

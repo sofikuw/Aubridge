@@ -8,7 +8,17 @@
 # The chroot reaches the server through a unix socket in /dev, which is shared
 # between Android and a bind-mounted chroot.
 
-PREFIX=${AUBRIDGE_PREFIX:-/data/data/com.termux/files/usr}
+MODDIR=$(CDPATH= cd -- "${0%/*}/.." && pwd)
+
+# Prefer the PulseAudio shipped with the module, so Termux is not required.
+# AUBRIDGE_PREFIX overrides it; the Termux prefix is the last resort.
+if [ -n "${AUBRIDGE_PREFIX:-}" ]; then
+    PREFIX=$AUBRIDGE_PREFIX
+elif [ -x "$MODDIR/usr/bin/pulseaudio" ]; then
+    PREFIX=$MODDIR/usr
+else
+    PREFIX=/data/data/com.termux/files/usr
+fi
 CONF=${AUBRIDGE_CONF:-/data/adb/aubridge.conf}
 LOGFILE=/data/local/tmp/aubridge.log
 
@@ -21,8 +31,16 @@ TCP_PORT=0
 [ -f "$CONF" ] && . "$CONF"
 
 export PREFIX
-export LD_LIBRARY_PATH=$PREFIX/lib
 export PATH=$PREFIX/bin:$PATH
+# Bundled builds keep modules (and the libs they link) in lib/pulseaudio, not
+# in the compiled-in Termux path. Termux's build uses an absolute RUNPATH, so
+# both directories must be on the loader path for a relocated copy.
+export LD_LIBRARY_PATH=$PREFIX/lib:$PREFIX/lib/pulseaudio
+DL_SEARCH=
+if [ -d "$PREFIX/lib/pulseaudio/modules" ]; then
+    export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$PREFIX/lib/pulseaudio/modules
+    DL_SEARCH="--dl-search-path=$PREFIX/lib/pulseaudio/modules"
+fi
 # PulseAudio needs a HOME it owns. The Termux home is a 0700 directory owned by
 # the Termux app uid, which the root-run server rejects with EACCES, and a
 # chroot HOME (e.g. /root) does not exist here. Use a private one by default.
@@ -46,7 +64,7 @@ pidof_pa() {
     # Match argv[0] exactly: a chroot shell whose *command text* mentions the
     # binary must not be mistaken for the server.
     for p in /proc/[0-9]*/cmdline; do
-        [ "$(tr '\0' '\n' < "$p" 2>/dev/null | sed -n 1p)" = "$PA_BIN" ] || continue
+        [ "$({ tr '\0' '\n' < "$p"; } 2>/dev/null | sed -n 1p)" = "$PA_BIN" ] || continue
         echo "$p" | cut -d/ -f3
         return 0
     done
@@ -57,11 +75,11 @@ require_pulseaudio() {
     if [ ! -x "$PA_BIN" ]; then
         say "ERROR: $PA_BIN not found."
         if [ -d "$PREFIX" ]; then
-            say "Termux is installed but its PulseAudio package is missing."
-            say "Open Termux and run: pkg install pulseaudio"
+            say "This prefix exists but has no pulseaudio (no bundled copy here, Termux incomplete)."
+            say "Reinstall the module zip, or run inside Termux: pkg install pulseaudio"
         else
-            say "The Termux app itself is not installed (or its data was cleared)."
-            say "Install Termux from F-Droid, open it once, then run: pkg install pulseaudio"
+            say "No bundled PulseAudio and no Termux prefix at $PREFIX."
+            say "Reinstall the module zip, or install Termux and run: pkg install pulseaudio"
         fi
         say "Alternatively see tools/fetch-termux-pulseaudio.py in the AuBridge repo."
         return 1
@@ -78,11 +96,14 @@ spawn_server() {
     set -- \
         --load="$SINK $ARGS" \
         --load="module-native-protocol-unix socket=$SOCKET auth-anonymous=1" \
-        --load="module-cli-protocol-unix socket=${SOCKET%-native}-cli" \
         --load="module-suspend-on-idle timeout=10"
 
     if [ "${TCP_PORT:-0}" -gt 0 ] 2>/dev/null; then
         set -- "$@" --load="module-native-protocol-tcp listen=127.0.0.1 port=$TCP_PORT auth-anonymous=1"
+    fi
+
+    if [ -n "$DL_SEARCH" ]; then
+        set -- "$DL_SEARCH" "$@"
     fi
 
     nohup "$PA_BIN" -n \
@@ -215,7 +236,7 @@ log)
     tail -n "${2:-30}" "$PREFIX/tmp/pulseaudio.log" /data/local/tmp/aubridge.log 2>/dev/null
     ;;
 version)
-    echo "AuBridge v1.0.1"
+    echo "AuBridge v1.1.0"
     ;;
 *)
     echo "usage: $0 {start|stop|restart|status|volume <n>|delay <ms>|log [lines]|version}"

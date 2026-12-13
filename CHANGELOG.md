@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.1.0
+
+- **PulseAudio is bundled.** Release zips carry a trimmed Termux PulseAudio 17
+  (about 15 MB installed) under `usr/`, so Termux no longer has to be installed
+  or kept around. The module prefers it and falls back to Termux only when it is
+  absent (`AUBRIDGE_NO_BUNDLE=1` builds).
+- **One-command chroot setup.** `chroot/setup.sh` writes the PulseAudio client
+  config, the ALSA `pulse` default and the `android-audio` wrapper, installing
+  `libasound2-plugins` when needed. Existing files are backed up as
+  `*.pre-aubridge`.
+- Install is now: flash the zip, reboot, run one command in the chroot.
+- `tools/trim-bundle.sh` shrinks the bundled prefix to the modules the bridge
+  loads (plus their `lib*.so` dependencies); `build.sh` fetches, trims and zips.
+- Third-party package versions are recorded in `usr/BUNDLE-MANIFEST.txt`; see
+  `NOTICE` for licenses and sources.
+
 ## v1.0.1
 
 - Fix startup after reboot when Termux's home is app-owned (`0700`): PulseAudio

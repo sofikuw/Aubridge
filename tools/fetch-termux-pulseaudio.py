@@ -137,6 +137,7 @@ def main():
     ap.add_argument("--arch", default="aarch64")
     ap.add_argument("--dest", default="/data/data/com.termux/files/usr")
     ap.add_argument("--keep-debs", default="/data/local/tmp/aubridge-debs")
+    ap.add_argument("--manifest", help="write 'package version' lines to this file")
     ap.add_argument("pkgs", nargs="*", default=["pulseaudio"])
     args = ap.parse_args()
 
@@ -159,6 +160,12 @@ def main():
                 f.write(data)
         with open(fn, "rb") as f:
             install_deb(f.read(), args.dest)
+
+    if args.manifest:
+        with open(args.manifest, "w") as f:
+            f.write(f"# Termux packages, {args.arch}, {BASE}\n")
+            for name in order:
+                f.write(f"{name} {idx[name]['Version']}\n")
 
     print("done. start with: sh /data/adb/modules/aubridge/bin/bridge.sh start")
 

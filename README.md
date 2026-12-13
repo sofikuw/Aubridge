@@ -6,19 +6,18 @@
 **Real audio for a Linux chroot on a rooted Android phone — through Android's own
 mixer, not around it.**
 
-A KernelSU / Magisk module that runs [Termux](https://termux.dev)'s PulseAudio
-inside Android's userspace with an **AAudio** sink. Your chroot talks to it over a
-Unix socket, and the sound comes out of the phone speaker together with every
-other Android app.
+A KernelSU / Magisk module that runs PulseAudio inside Android's userspace with an
+**AAudio** sink. Your chroot talks to it over a Unix socket, and the sound comes out
+of the phone speaker together with every other Android app.
 
 - Works when the chroot desktop is viewed over VNC, which has no audio channel.
 - Does **not** break Android audio: YouTube keeps playing, calls keep working.
 - Follows the volume keys and reroutes on headphone / Bluetooth changes.
-- No separate player app, no network hop, no ADB.
+- No player app, no network hop, no ADB — and no Termux to install.
 
 ```mermaid
 flowchart LR
-    A["chroot app<br/>ALSA or PulseAudio"] -->|"unix:/dev/aubridge-native"| B["PulseAudio<br/>Termux build, root"]
+    A["chroot app<br/>ALSA or PulseAudio"] -->|"unix:/dev/aubridge-native"| B["PulseAudio<br/>bundled, runs as root"]
     B --> C["module-aaudio-sink"]
     C --> D["Android AudioFlinger"]
     D --> E["speaker / headphones / BT"]
@@ -46,65 +45,48 @@ so both coexist.
 | | |
 |---|---|
 | Device | arm64 Android 8.1+ (AAudio), rooted with KernelSU or Magisk |
-| Android side | [Termux](https://f-droid.org/packages/com.termux/) with `pulseaudio` installed |
-| Chroot side | any distro; `/dev` bind-mounted into the chroot (chroot tools do this by default) |
-| Chroot packages | `libasound2-plugins` (ALSA apps) and/or `libpulse0` (native PulseAudio apps) |
+| Chroot | any distro; `/proc` mounted (normal chroot tools do this) |
+| Extra apps | none — PulseAudio is bundled in the module |
 
 ## Install
 
-### 1. Prepare the Android side (once)
+### 1. Install the module
 
-Install Termux from F-Droid, open it once so it unpacks its bootstrap, then:
-
-```sh
-pkg update
-pkg install pulseaudio
-```
-
-That is all the module needs: it executes `$PREFIX/bin/pulseaudio` directly, as
-root, without launching the Termux app again. Keep the app installed — the module
-does not bundle Termux's binaries, and uninstalling Termux removes the prefix the
-bridge is built on.
-
-### 2. Install the module
-
-Download `Aubridge-v1.0.1.zip` from the [Releases](https://github.com/sofikuw/Aubridge/releases) page, then:
+Download `Aubridge-v1.1.0.zip` from the [Releases](https://github.com/sofikuw/Aubridge/releases)
+page, then:
 
 - **KernelSU Manager**: Modules → Install from storage
 - **Magisk app**: Modules → Install from storage
-- **Shell**: `ksud module install Aubridge-v1.0.1.zip`
+- **Shell**: `ksud module install Aubridge-v1.1.0.zip`
 
-### 3. Start it
+Reboot. It starts by itself a few seconds after boot. In a hurry? Start it now
+with `su -c 'sh /data/adb/modules/aubridge/bin/bridge.sh start'`.
 
-```sh
-su -c 'sh /data/adb/modules/aubridge/bin/bridge.sh start'
-```
+### 2. Point the chroot at it
 
-On the next reboot it starts by itself. Verify with:
-
-```sh
-su -c 'sh /data/adb/modules/aubridge/bin/bridge.sh status'
-```
-
-You should see the sink `speaker` at 48 kHz and a client latency of ~16000 usec.
-
-### 4. Point the chroot at it
-
-Copy the three files from [`chroot/`](chroot) into the chroot:
+From inside the chroot, as root, one command:
 
 ```sh
-apt install libasound2-plugins pulseaudio-utils     # ALSA plugin + pactl/paplay
-
-install -m644 chroot/asound.conf        /etc/asound.conf
-install -m644 chroot/pulse-client.conf  /etc/pulse/client.conf
-install -m755 chroot/android-audio      /usr/local/bin/android-audio
+curl -fsSL https://raw.githubusercontent.com/sofikuw/Aubridge/main/chroot/setup.sh | sh
 ```
 
-Then test:
+It writes `/etc/pulse/client.conf`, `/etc/asound.conf` and
+`/usr/local/bin/android-audio`, and installs the ALSA `pulse` plugin if your
+distro has a package manager. Existing configs are kept as `*.pre-aubridge`.
+Running it again is safe.
+
+No `curl`? Use `wget -qO- <url> | sh`, or download
+[`chroot/setup.sh`](chroot/setup.sh) and run it.
+
+### 3. Test
 
 ```sh
-speaker-test -t sine -f 440 -c 2 -l 1
+android-audio status
+speaker-test -t sine -f 440 -c 2 -l 1     # ALSA
+paplay /usr/share/sounds/alsa/Front_Center.wav
 ```
+
+`status` should show the sink `speaker` at 48 kHz (or `SUSPENDED` when idle).
 
 ## Usage
 
@@ -113,7 +95,7 @@ From inside the chroot:
 | Command | What it does |
 |---|---|
 | `android-audio start` | start the bridge (idempotent) |
-| `android-audio status` | pid, sink, latency |
+| `android-audio status` | pid, sink, latency, or what went wrong |
 | `android-audio stop` | stop it |
 | `android-audio restart` | stop + start |
 | `android-audio volume 80` | sink volume, 0-100 |
@@ -134,8 +116,8 @@ see. `android-audio delay <ms>` enlarges the AAudio ring buffer, which shifts
 audio later by exactly that amount — no extra CPU, no clock drift, no resampling.
 
 ```sh
-android-audio delay 0      # 16 ms, lowest latency
-android-audio delay 120    # default suggestion for a VNC desktop
+android-audio delay 0      # lowest latency
+android-audio delay 120    # good starting point for a VNC desktop
 android-audio delay 200    # slower, heavier desktop
 ```
 
@@ -153,43 +135,54 @@ DELAY_MS=0                    # extra latency in ms
 TCP_PORT=0                    # set e.g. 4713 to also listen on 127.0.0.1
 ```
 
-`bridge.sh delay <ms>` writes this file for you.
+`bridge.sh delay <ms>` writes this file for you. `AUBRIDGE_PREFIX` in the
+environment overrides where PulseAudio is looked for (advanced).
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| `AuBridge not running` | Start it: `bridge.sh start`. Check the last boot-log lines printed by `status` |
-| No sound after a reboot, Action button only says "not running" | The boot log names the reason. `Termux not installed` means the app or its data disappeared: reinstall Termux, open it, `pkg install pulseaudio` |
-| `/dev/aubridge-native: No such file or directory` | Server not started, or the chroot does not share `/dev` |
-| `Connection refused` | Stale socket from a killed server: `bridge.sh restart` |
-| Sink `RUNNING`, still silent | Check `STREAM_MUSIC` level and that the phone is not in a silent profile; check headphones/BT routing |
-| Quiet but working | Test tones are -12 dBFS sines and are genuinely quiet on a phone speaker; music at normal level is loud. Nothing is attenuating |
-| Crackling / dropouts | Give it more buffer: `android-audio delay 60` |
-| Works now, not after reboot | `/data/local/tmp/aubridge-boot.log`, and confirm Termux's prefix still exists |
-| `ERROR: .../bin/pulseaudio not found` | Termux not installed or `pkg install pulseaudio` not run |
+| `AuBridge not running` | `android-audio status` prints the last boot-log lines and the reason |
+| No sound after a reboot, Action button shows the boot log | The boot log names the reason; usually the module update was not applied — reboot once more |
+| `/dev/aubridge-native: No such file or directory` | Server not started: `android-audio start` |
+| `Connection refused` | Stale socket from a killed server: `android-audio restart` |
+| Sink `SUSPENDED`, still silent | Idle state. It flips to `RUNNING` on the first stream |
+| No sound but `RUNNING` | Check `STREAM_MUSIC`, silent profile, headphones/BT routing |
+| Quiet but working | Test tones are -12 dBFS sines and are genuinely quiet on a phone speaker; media is loud |
+| Crackling / dropouts | More buffer: `android-audio delay 60` |
+| ALSA apps silent, PulseAudio ones fine | Missing ALSA plugin: install `libasound2-plugins` (`alsa-plugins-pulseaudio` on Fedora) or rerun `setup.sh` |
 | Lip-sync off | Tune `android-audio delay` |
 
 Logs:
 
+- `/data/local/tmp/aubridge-boot.log` — boot autostart (also shown by `status`/Action)
 - `/data/local/tmp/aubridge.log` — launcher messages
-- `/data/local/tmp/aubridge-boot.log` — boot autostart
-- `$PREFIX/tmp/pulseaudio.log` — PulseAudio itself
+- `usr/tmp/pulseaudio.log` in the module dir — PulseAudio itself (older installs: `$PREFIX/tmp/pulseaudio.log`)
 
 ## Advanced
 
-**No Termux app?** [`tools/fetch-termux-pulseaudio.py`](tools/fetch-termux-pulseaudio.py)
-downloads Termux's PulseAudio packages and unpacks them into the Termux prefix
-without installing the app:
+**Bundled PulseAudio.** Release zips carry a trimmed Termux PulseAudio 17 under
+`usr/` (≈15 MB installed), so no Termux app or package manager is needed. Exact
+package versions are in `usr/BUNDLE-MANIFEST.txt`; licenses and sources are in
+[NOTICE](NOTICE). To use Termux instead, build with `AUBRIDGE_NO_BUNDLE=1`; the
+module then falls back to `/data/data/com.termux/files/usr`.
+
+**Build the zip yourself.**
 
 ```sh
-python3 tools/fetch-termux-pulseaudio.py
-# from inside a chroot, where /data is only visible under /proc/1/root:
-python3 tools/fetch-termux-pulseaudio.py --dest /proc/1/root/data/data/com.termux/files/usr
+git clone https://github.com/sofikuw/Aubridge
+cd Aubridge
+./build.sh        # needs python3, zip and network for the Termux packages
 ```
 
 **OpenSL ES instead of AAudio.** Set `SINK=module-sles-sink` in the config file if
-a device misbehaves with AAudio; latency is a little higher.
+a device misbehaves with AAudio; latency is a little higher. The bundled zip only
+ships the AAudio module; source builds can keep more modules in
+`tools/trim-bundle.sh`.
+
+**TCP instead of the unix socket.** Set `TCP_PORT=4713` in the config file. The
+socket in `/dev` is the default because it is shared with the chroot and needs no
+loopback networking.
 
 **Multiple chroots.** They can all use the same socket. Volume is shared, as it is
 for any two players on one device.
@@ -197,29 +190,31 @@ for any two players on one device.
 ## Uninstall
 
 ```sh
-su -c 'sh /data/adb/modules/aubridge/bin/bridge.sh stop'
+android-audio stop
 ```
 
 Then remove the module in KernelSU/Magisk Manager, delete
-`/data/adb/aubridge.conf`, and remove the three chroot files
-(`/etc/asound.conf`, `/etc/pulse/client.conf`, `/usr/local/bin/android-audio`).
+`/data/adb/aubridge.conf`, and remove the chroot files created by `setup.sh`:
+`/etc/asound.conf`, `/etc/pulse/client.conf` and `/usr/local/bin/android-audio`
+(plus any `*.pre-aubridge` backups you want to restore).
 
-Uninstalling does not touch Termux, Android audio, or the chroot.
+Uninstalling does not touch Android audio or the chroot distribution.
 
 ## Tested on
 
 - Samsung Galaxy S10+ (SM-G975F, Exynos 9820), Android 17, KernelSU, Debian
-  trixie chroot inside StrykerOSS, Exynos + CS47L92 /
-  CS35L41 audio path (`RDMA7 → CHCONV4CH → UAIF1`).
+  trixie chroot inside StrykerOSS, Exynos + CS47L92 / CS35L41 audio path
+  (`RDMA7 → CHCONV4CH → UAIF1`).
 - Verified: 48 kHz stereo and 44.1 kHz mono, two concurrent streams, 16 ms and
-  120 ms buffer configurations, no SELinux denials, `audioserver` unaffected.
+  120 ms buffers, bundled and Termux PulseAudio, no SELinux denials,
+  `audioserver` unaffected.
 
 ## Contributing
 
 Issues and PRs welcome. Useful reports include the device, Android version, the
-output of `bridge.sh status` and the tail of `$PREFIX/tmp/pulseaudio.log`.
+output of `android-audio status` and the tail of the PulseAudio log.
 
 ## License
 
-[MIT](LICENSE). Termux's PulseAudio build and Android's audio stack are separate
-projects under their own licenses; this module only orchestrates them.
+[MIT](LICENSE) for AuBridge's own code. The bundled PulseAudio binaries are
+unmodified Termux packages under their own licenses; see [NOTICE](NOTICE).

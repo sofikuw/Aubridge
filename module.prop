@@ -1,6 +1,6 @@
 id=aubridge
 name=AuBridge
-version=v1.0.1
-versionCode=101
+version=v1.1.0
+versionCode=110
 author=sofikuw
 description=Real audio for Linux chroots on Android: a PulseAudio server in Android userspace with an AAudio sink, mixed with normal Android sound and reachable from the chroot over a unix socket.
