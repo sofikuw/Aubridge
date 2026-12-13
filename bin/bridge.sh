@@ -21,6 +21,7 @@ else
 fi
 CONF=${AUBRIDGE_CONF:-/data/adb/aubridge.conf}
 LOGFILE=/data/local/tmp/aubridge.log
+WATCHDOG_PID=/data/local/tmp/aubridge-watchdog.pid
 
 # Defaults (overridable from the config file).
 SOCKET=/dev/aubridge-native
@@ -28,6 +29,7 @@ SINK=module-aaudio-sink
 SINK_ARGS="sink_name=speaker rate=48000"
 DELAY_MS=0
 TCP_PORT=0
+SUSPEND_ON_IDLE=0
 [ -f "$CONF" ] && . "$CONF"
 
 export PREFIX
@@ -95,8 +97,15 @@ spawn_server() {
 
     set -- \
         --load="$SINK $ARGS" \
-        --load="module-native-protocol-unix socket=$SOCKET auth-anonymous=1" \
-        --load="module-suspend-on-idle timeout=10"
+        --load="module-native-protocol-unix socket=$SOCKET auth-anonymous=1"
+
+    # Default off: suspending the AAudio sink and resuming it later has been seen
+    # to wedge the server on this device (listening, never answering). Keeping the
+    # stream open costs some power but stays reliable. Set SUSPEND_ON_IDLE=1 in
+    # /data/adb/aubridge.conf to get the old behaviour back.
+    if [ "${SUSPEND_ON_IDLE:-0}" = 1 ]; then
+        set -- "$@" --load="module-suspend-on-idle timeout=10"
+    fi
 
     if [ "${TCP_PORT:-0}" -gt 0 ] 2>/dev/null; then
         set -- "$@" --load="module-native-protocol-tcp listen=127.0.0.1 port=$TCP_PORT auth-anonymous=1"
@@ -115,24 +124,39 @@ spawn_server() {
 }
 
 server_answers() {
-    timeout 10 pactl info >/dev/null 2>&1
+    timeout 3 pactl info >/dev/null 2>&1
 }
 
+# The first AAudio stream open takes 10-15 s on a cold audio HAL and longer just
+# after boot. Give it a real budget instead of killing a server that is still
+# opening the device.
 wait_ready() {
-    i=0
-    while [ $i -lt 60 ]; do
+    deadline=$(( $(date +%s) + ${1:-120} ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
         server_answers && return 0
-        sleep 0.25
-        i=$((i + 1))
+        sleep 1
     done
     return 1
 }
 
 kill_pa() {
-    pid=$(pidof_pa) || return 0
+    pid=$(pidof_pa) || { rm -f "$SOCKET" "${SOCKET%-native}-cli"; return 0; }
+    pid=${pid%% *}
     kill "$pid" 2>/dev/null
-    sleep 0.5
-    kill -9 "$pid" 2>/dev/null
+    i=0
+    # Never SIGKILL a server that still has the AAudio stream open: this vendor
+    # HAL has been seen to stay wedged for minutes afterwards, and the stream
+    # opened next can come up silent. SIGTERM makes PulseAudio close it cleanly
+    # within a few hundred ms.
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 120 ]; do
+        sleep 0.25
+        i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        say "pulseaudio ignored SIGTERM for 30s, killing pid=$pid"
+        kill -9 "$pid" 2>/dev/null
+        sleep 1
+    fi
     rm -f "$SOCKET" "${SOCKET%-native}-cli"
 }
 
@@ -146,7 +170,7 @@ start() {
     mkdir -p "$HOME" "$PREFIX/tmp" "$PREFIX/var/run" 2>/dev/null
 
     attempt=1
-    while [ $attempt -le 3 ]; do
+    while [ $attempt -le 2 ]; do
         spawn_server
         if wait_ready; then
             pactl set-default-sink speaker >/dev/null 2>&1
@@ -163,7 +187,7 @@ start() {
             say "server did not become ready (attempt $attempt)"
         fi
         kill_pa
-        sleep 1
+        sleep 3
         attempt=$((attempt + 1))
     done
 
@@ -172,13 +196,72 @@ start() {
     return 1
 }
 
+watchdog_pid() {
+    [ -f "$WATCHDOG_PID" ] || return 1
+    p=$(cat "$WATCHDOG_PID" 2>/dev/null)
+    [ -n "$p" ] || return 1
+    kill -0 "$p" 2>/dev/null || return 1
+    # Guard against a stale pid file after a reboot.
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q watchdog || return 1
+    echo "$p"
+}
+
 stop() {
-    pid=$(pidof_pa) || { echo "not running"; return 0; }
-    kill "$pid" 2>/dev/null
-    sleep 1
-    kill -9 "$pid" 2>/dev/null
-    rm -f "$SOCKET" "${SOCKET%-native}-cli"
+    if p=$(watchdog_pid); then
+        kill "$p" 2>/dev/null
+        i=0
+        while kill -0 "$p" 2>/dev/null && [ $i -lt 20 ]; do
+            sleep 0.25
+            i=$((i + 1))
+        done
+        kill -9 "$p" 2>/dev/null
+    fi
+    rm -f "$WATCHDOG_PID"
+    if ! pidof_pa >/dev/null; then
+        echo "not running"
+        return 0
+    fi
+    kill_pa
     echo "stopped"
+}
+
+arm_watchdog() {
+    interval=${1:-30}
+    if p=$(watchdog_pid); then
+        say "watchdog: already running pid=$p"
+        return 0
+    fi
+    nohup /system/bin/sh "$MODDIR/bin/bridge.sh" watchdog "$interval" >/dev/null 2>&1 &
+    say "watchdog: armed every ${interval}s"
+}
+
+watchdog() {
+    interval=${1:-30}
+    if p=$(watchdog_pid); then
+        echo "watchdog already running pid=$p"
+        return 0
+    fi
+    echo $$ > "$WATCHDOG_PID"
+    fails=0
+    say "watchdog: every ${interval}s"
+    while :; do
+        sleep "$interval"
+        if server_answers; then
+            fails=0
+            continue
+        fi
+        fails=$((fails + 1))
+        say "watchdog: server not answering ($fails)"
+        [ "$fails" -ge 2 ] || continue
+        kill_pa
+        sleep 2
+        if start; then
+            say "watchdog: restarted pid=$(pidof_pa)"
+        else
+            say "watchdog: restart failed"
+        fi
+        fails=0
+    done
 }
 
 case "$1" in
@@ -189,8 +272,14 @@ stop)
     stop
     ;;
 restart)
+    wd=0
+    watchdog_pid >/dev/null && wd=1
     stop >/dev/null 2>&1
-    start
+    if start; then
+        [ "$wd" = 1 ] && arm_watchdog
+    else
+        exit 1
+    fi
     ;;
 status)
     if pid=$(pidof_pa); then
@@ -227,19 +316,23 @@ delay)
         echo "SINK_ARGS=\"$SINK_ARGS\""
         echo "DELAY_MS=$2"
         echo "TCP_PORT=${TCP_PORT:-0}"
+        echo "SUSPEND_ON_IDLE=${SUSPEND_ON_IDLE:-0}"
     } > "$CONF"
     echo "delay set to $2 ms in $CONF"
     stop >/dev/null 2>&1
     exec "$0" start
     ;;
+watchdog)
+    watchdog "${2:-30}"
+    ;;
 log)
     tail -n "${2:-30}" "$PREFIX/tmp/pulseaudio.log" /data/local/tmp/aubridge.log 2>/dev/null
     ;;
 version)
-    echo "AuBridge v1.1.0"
+    echo "AuBridge v1.1.1"
     ;;
 *)
-    echo "usage: $0 {start|stop|restart|status|volume <n>|delay <ms>|log [lines]|version}"
+    echo "usage: $0 {start|stop|restart|status|watchdog [sec]|volume <n>|delay <ms>|log [lines]|version}"
     exit 2
     ;;
 esac

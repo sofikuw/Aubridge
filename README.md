@@ -52,12 +52,12 @@ so both coexist.
 
 ### 1. Install the module
 
-Download `Aubridge-v1.1.0.zip` from the [Releases](https://github.com/sofikuw/Aubridge/releases)
+Download `Aubridge-v1.1.1.zip` from the [Releases](https://github.com/sofikuw/Aubridge/releases)
 page, then:
 
 - **KernelSU Manager**: Modules → Install from storage
 - **Magisk app**: Modules → Install from storage
-- **Shell**: `ksud module install Aubridge-v1.1.0.zip`
+- **Shell**: `ksud module install Aubridge-v1.1.1.zip`
 
 Reboot. It starts by itself a few seconds after boot. In a hurry? Start it now
 with `su -c 'sh /data/adb/modules/aubridge/bin/bridge.sh start'`.
@@ -86,7 +86,8 @@ speaker-test -t sine -f 440 -c 2 -l 1     # ALSA
 paplay /usr/share/sounds/alsa/Front_Center.wav
 ```
 
-`status` should show the sink `speaker` at 48 kHz (or `SUSPENDED` when idle).
+`status` should show the sink `speaker` at 48 kHz, `IDLE` when nothing is
+playing and `RUNNING` during playback.
 
 ## Usage
 
@@ -100,6 +101,7 @@ From inside the chroot:
 | `android-audio restart` | stop + start |
 | `android-audio volume 80` | sink volume, 0-100 |
 | `android-audio delay 120` | delay audio by N ms and persist it |
+| `android-audio watchdog 30` | keep the server alive (armed automatically at boot) |
 | `android-audio log 40` | last log lines |
 | `pactl list sinks short` | sink state (`RUNNING` / `IDLE`) |
 | `paplay file.ogg` | play through PulseAudio |
@@ -133,6 +135,7 @@ SINK=module-aaudio-sink       # or module-sles-sink (OpenSL ES fallback)
 SINK_ARGS="sink_name=speaker rate=48000"
 DELAY_MS=0                    # extra latency in ms
 TCP_PORT=0                    # set e.g. 4713 to also listen on 127.0.0.1
+SUSPEND_ON_IDLE=0             # 1 = suspend the sink when idle (saves power)
 ```
 
 `bridge.sh delay <ms>` writes this file for you. `AUBRIDGE_PREFIX` in the
@@ -143,10 +146,11 @@ environment overrides where PulseAudio is looked for (advanced).
 | Symptom | Cause / fix |
 |---|---|
 | `AuBridge not running` | `android-audio status` prints the last boot-log lines and the reason |
-| No sound after a reboot, Action button shows the boot log | The boot log names the reason; usually the module update was not applied — reboot once more |
+| No sound after a reboot, Action button shows the boot log | The boot log names the reason; usually the module update was not applied — reboot once more. If the sink is `RUNNING` but silent, `android-audio restart` |
 | `/dev/aubridge-native: No such file or directory` | Server not started: `android-audio start` |
 | `Connection refused` | Stale socket from a killed server: `android-audio restart` |
-| Sink `SUSPENDED`, still silent | Idle state. It flips to `RUNNING` on the first stream |
+| Sink `IDLE` or `SUSPENDED`, still silent | Normal idle state. It flips to `RUNNING` when a stream starts |
+| Audio dies after hours of use | The watchdog restarts a wedged server within a minute; check `android-audio status` |
 | No sound but `RUNNING` | Check `STREAM_MUSIC`, silent profile, headphones/BT routing |
 | Quiet but working | Test tones are -12 dBFS sines and are genuinely quiet on a phone speaker; media is loud |
 | Crackling / dropouts | More buffer: `android-audio delay 60` |
@@ -174,6 +178,17 @@ git clone https://github.com/sofikuw/Aubridge
 cd Aubridge
 ./build.sh        # needs python3, zip and network for the Termux packages
 ```
+
+**Watchdog.** At boot the module also starts `bridge.sh watchdog 30`. Every
+minute it checks that the server answers clients; after two failures it shuts it
+down gracefully and starts it again. This covers the AAudio sink occasionally
+wedging on a device route change, without a reboot.
+
+**Why the sink is not suspended when idle.** Suspending the AAudio sink closes
+the stream and reopens it on the next play, a path that has been seen to come up
+silent or to wedge the server on this class of device. The default keeps the
+stream open, which costs some idle power. Set `SUSPEND_ON_IDLE=1` in the config
+to get the old, lower-power behaviour back.
 
 **OpenSL ES instead of AAudio.** Set `SINK=module-sles-sink` in the config file if
 a device misbehaves with AAudio; latency is a little higher. The bundled zip only

@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.1.1
+
+- **Fix silent audio after a reboot.** The boot retry loop gave a cold AAudio
+  stream open only 15 s and then killed PulseAudio with `SIGKILL`. On this vendor
+  HAL that leaves the audio path wedged for minutes, and the stream opened next
+  can come up silent. Startup now waits up to 120 s, and shutdown sends `SIGTERM`
+  and waits for PulseAudio to close the stream instead of killing it.
+- **Do not suspend the AAudio sink when idle.** Suspending closes the AAudio
+  stream and reopens it on the next play; that resume path has been seen to wedge
+  the server. Set `SUSPEND_ON_IDLE=1` in `/data/adb/aubridge.conf` for the old
+  lower-power behaviour.
+- **Watchdog.** `bridge.sh watchdog [seconds]` (armed at boot, default every
+  30 s) restarts a server that stops answering clients.
+- Boot waits 10 s after `sys.boot_completed` so the vendor HAL is settled before
+  the first stream is opened.
+- `delay` now keeps `SUSPEND_ON_IDLE` in the config file.
+
 ## v1.1.0
 
 - **PulseAudio is bundled.** Release zips carry a trimmed Termux PulseAudio 17
