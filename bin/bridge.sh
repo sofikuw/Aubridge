@@ -23,9 +23,10 @@ TCP_PORT=0
 export PREFIX
 export LD_LIBRARY_PATH=$PREFIX/lib
 export PATH=$PREFIX/bin:$PATH
-# PulseAudio needs a writable HOME on the Android side; the caller may have a
-# chroot HOME (e.g. /root) that does not exist here.
-export HOME=${AUBRIDGE_HOME:-/data/data/com.termux/files/home}
+# PulseAudio needs a HOME it owns. The Termux home is a 0700 directory owned by
+# the Termux app uid, which the root-run server rejects with EACCES, and a
+# chroot HOME (e.g. /root) does not exist here. Use a private one by default.
+export HOME=${AUBRIDGE_HOME:-/data/local/tmp/aubridge-home}
 export TMPDIR=$PREFIX/tmp
 export PULSE_SERVER=unix:$SOCKET
 
@@ -42,11 +43,12 @@ say() {
 }
 
 pidof_pa() {
+    # Match argv[0] exactly: a chroot shell whose *command text* mentions the
+    # binary must not be mistaken for the server.
     for p in /proc/[0-9]*/cmdline; do
-        if { tr '\0' ' ' < "$p"; } 2>/dev/null | grep -q "$PA_BIN"; then
-            echo "$p" | cut -d/ -f3
-            return 0
-        fi
+        [ "$(tr '\0' '\n' < "$p" 2>/dev/null | sed -n 1p)" = "$PA_BIN" ] || continue
+        echo "$p" | cut -d/ -f3
+        return 0
     done
     return 1
 }
@@ -54,21 +56,19 @@ pidof_pa() {
 require_pulseaudio() {
     if [ ! -x "$PA_BIN" ]; then
         say "ERROR: $PA_BIN not found."
-        say "Install Termux (F-Droid), open it once, then run: pkg install pulseaudio"
+        if [ -d "$PREFIX" ]; then
+            say "Termux is installed but its PulseAudio package is missing."
+            say "Open Termux and run: pkg install pulseaudio"
+        else
+            say "The Termux app itself is not installed (or its data was cleared)."
+            say "Install Termux from F-Droid, open it once, then run: pkg install pulseaudio"
+        fi
         say "Alternatively see tools/fetch-termux-pulseaudio.py in the AuBridge repo."
         return 1
     fi
 }
 
-start() {
-    require_pulseaudio || return 1
-    if pidof_pa >/dev/null; then
-        echo "already running pid=$(pidof_pa)"
-        return 0
-    fi
-
-    mkdir -p "$HOME" "$PREFIX/tmp" "$PREFIX/var/run" 2>/dev/null
-
+spawn_server() {
     ARGS=$SINK_ARGS
     if [ "${DELAY_MS:-0}" -gt 0 ] 2>/dev/null; then
         # A larger AAudio ring buffer delays audio without extra CPU or drift.
@@ -91,18 +91,61 @@ start() {
         --log-target=file:$PREFIX/tmp/pulseaudio.log \
         --log-level=notice \
         "$@" >/dev/null 2>&1 &
+}
 
+server_answers() {
+    timeout 10 pactl info >/dev/null 2>&1
+}
+
+wait_ready() {
     i=0
     while [ $i -lt 60 ]; do
-        if pactl info >/dev/null 2>&1; then
-            pactl set-default-sink speaker >/dev/null 2>&1
-            pactl set-sink-volume speaker 100% >/dev/null 2>&1
-            echo "ready: pid=$(pidof_pa) sink=$(pactl get-default-sink) delay=${DELAY_MS}ms"
-            return 0
-        fi
+        server_answers && return 0
         sleep 0.25
         i=$((i + 1))
     done
+    return 1
+}
+
+kill_pa() {
+    pid=$(pidof_pa) || return 0
+    kill "$pid" 2>/dev/null
+    sleep 0.5
+    kill -9 "$pid" 2>/dev/null
+    rm -f "$SOCKET" "${SOCKET%-native}-cli"
+}
+
+start() {
+    require_pulseaudio || return 1
+    if pidof_pa >/dev/null; then
+        echo "already running pid=$(pidof_pa)"
+        return 0
+    fi
+
+    mkdir -p "$HOME" "$PREFIX/tmp" "$PREFIX/var/run" 2>/dev/null
+
+    attempt=1
+    while [ $attempt -le 3 ]; do
+        spawn_server
+        if wait_ready; then
+            pactl set-default-sink speaker >/dev/null 2>&1
+            pactl set-sink-volume speaker 100% >/dev/null 2>&1
+            sleep 0.2
+            # The AAudio sink has been seen to answer once and then wedge; do not
+            # report a server that stopped responding a moment later.
+            if server_answers; then
+                echo "ready: pid=$(pidof_pa) sink=$(pactl get-default-sink 2>/dev/null || echo speaker) delay=${DELAY_MS}ms"
+                return 0
+            fi
+            say "server stopped answering right after start (attempt $attempt)"
+        else
+            say "server did not become ready (attempt $attempt)"
+        fi
+        kill_pa
+        sleep 1
+        attempt=$((attempt + 1))
+    done
+
     say "FAILED to start; last lines of $PREFIX/tmp/pulseaudio.log:"
     tail -20 "$PREFIX/tmp/pulseaudio.log" 2>/dev/null
     return 1
@@ -130,12 +173,21 @@ restart)
     ;;
 status)
     if pid=$(pidof_pa); then
-        echo "AuBridge running pid=$pid delay=${DELAY_MS}ms socket=$SOCKET"
-        pactl info 2>/dev/null | sed -n 's/^\(Server Version\|Default Sink\|Default Sample\).*/  \1/p'
-        pactl list sinks short 2>/dev/null | sed 's/^/  /'
-        echo "  client latency: $(pactl list sinks 2>/dev/null | sed -n 's/.*configured \([0-9]*\) usec.*/\1/p') usec"
+        if pactl info >/dev/null 2>&1; then
+            echo "AuBridge running pid=$pid delay=${DELAY_MS}ms socket=$SOCKET"
+            pactl list sinks short 2>/dev/null | sed 's/^/  /'
+            echo "  configured latency: $(pactl list sinks 2>/dev/null | sed -n 's/.*configured \([0-9]*\) usec.*/\1/p') usec"
+        else
+            echo "AuBridge pid=$pid is not answering clients (wedged), run: $0 restart"
+            exit 1
+        fi
     else
         echo "AuBridge not running"
+        echo "Start it with: $0 start"
+        if [ -s /data/local/tmp/aubridge-boot.log ]; then
+            echo "Last boot log:"
+            tail -n 3 /data/local/tmp/aubridge-boot.log | sed 's/^/  /'
+        fi
         exit 1
     fi
     ;;
@@ -163,7 +215,7 @@ log)
     tail -n "${2:-30}" "$PREFIX/tmp/pulseaudio.log" /data/local/tmp/aubridge.log 2>/dev/null
     ;;
 version)
-    echo "AuBridge v1.0.0"
+    echo "AuBridge v1.0.1"
     ;;
 *)
     echo "usage: $0 {start|stop|restart|status|volume <n>|delay <ms>|log [lines]|version}"

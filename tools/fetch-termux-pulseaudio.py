@@ -81,8 +81,25 @@ def resolve(idx, roots):
     return order, missing
 
 
+def deb_data_tar(data):
+    """Return the payload of a .deb (an ar archive) as an uncompressed tar blob."""
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError("not a deb (missing ar magic)")
+    off = 8
+    while off + 60 <= len(data):
+        hdr = data[off:off + 60]
+        name = hdr[:16].decode("ascii", "replace").strip().rstrip("/")
+        size = int(hdr[48:58].decode("ascii", "replace").strip() or 0)
+        start = off + 60
+        if name.startswith("data.tar"):
+            return data[start:start + size]
+        off = start + size + (size & 1)
+    raise ValueError("deb has no data.tar member")
+
+
 def install_deb(data, dest):
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+    payload = deb_data_tar(data)
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:*") as tar:
         for member in tar.getmembers():
             name = member.name.lstrip("./")
             if not name.startswith(PREFIX_IN_DEB + "/"):

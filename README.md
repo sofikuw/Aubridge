@@ -62,15 +62,17 @@ pkg install pulseaudio
 ```
 
 That is all the module needs: it executes `$PREFIX/bin/pulseaudio` directly, as
-root, without launching the Termux app again.
+root, without launching the Termux app again. Keep the app installed — the module
+does not bundle Termux's binaries, and uninstalling Termux removes the prefix the
+bridge is built on.
 
 ### 2. Install the module
 
-Download `Aubridge-v1.0.0.zip` from the [Releases](https://github.com/sofikuw/Aubridge/releases) page, then:
+Download `Aubridge-v1.0.1.zip` from the [Releases](https://github.com/sofikuw/Aubridge/releases) page, then:
 
 - **KernelSU Manager**: Modules → Install from storage
 - **Magisk app**: Modules → Install from storage
-- **Shell**: `ksud module install Aubridge-v1.0.0.zip`
+- **Shell**: `ksud module install Aubridge-v1.0.1.zip`
 
 ### 3. Start it
 
@@ -157,7 +159,8 @@ TCP_PORT=0                    # set e.g. 4713 to also listen on 127.0.0.1
 
 | Symptom | Cause / fix |
 |---|---|
-| `AuBridge not running` | Start it: `bridge.sh start`, or reboot so `service.sh` runs |
+| `AuBridge not running` | Start it: `bridge.sh start`. Check the last boot-log lines printed by `status` |
+| No sound after a reboot, Action button only says "not running" | The boot log names the reason. `Termux not installed` means the app or its data disappeared: reinstall Termux, open it, `pkg install pulseaudio` |
 | `/dev/aubridge-native: No such file or directory` | Server not started, or the chroot does not share `/dev` |
 | `Connection refused` | Stale socket from a killed server: `bridge.sh restart` |
 | Sink `RUNNING`, still silent | Check `STREAM_MUSIC` level and that the phone is not in a silent profile; check headphones/BT routing |
